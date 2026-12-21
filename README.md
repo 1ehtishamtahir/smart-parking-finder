@@ -1,24 +1,14 @@
-# Smart Parking Finder
+# ParkTwin (Smart Parking Finder for Jira)
 
-**Find. Reserve. Park. Without the circling.**
+**Find every driver a suitable bay, and show in advance when a car park change will make that impossible.**
 
-A real-time parking discovery, smart recommendation, reservation, and operator management web app built with **Next.js (TypeScript + Tailwind CSS + Leaflet)** and **FastAPI (Python + SQLite + In-Memory Realtime Store + WebSockets)** — running natively with zero Docker dependencies.
+ParkTwin is a standalone Jira-mocked workplace and facilities planning simulator built for **Codegeist 2026 (Apps for Business Teams)**. It pairs a deterministic Python/FastAPI simulation engine and SQLite persistence with a Next.js + Tailwind CSS + Recharts Jira-style workspace — running locally with **zero external network calls**, **zero sensors**, and **zero personal data**.
 
-## Key Features
-- **Live Interactive Map (San Francisco)**: 30 seeded San Francisco parking lots across Union Square, SoMa, Embarcadero, Mission District, Fisherman's Wharf, Chase Center, and more, rendered with Leaflet + OpenStreetMap.
-- **Near Real-Time Availability**: Background rush-hour sensor simulator streams occupancy changes every 3 seconds over WebSocket (`/ws/availability`) with automatic polling fallback.
-- **Smart Recommendation Engine**: 5-factor weighted scoring (`proximity`, `price`, `availability`, `walk_time`, `amenity_match`) with 4 presets (**Smart Pick**, **Closest**, **Cheapest**, **Safest Bet**) and plain-language reasons.
-- **10-Minute Atomic Holds & Reservations**: Thread-safe atomic spot decrement with a 10-minute TTL countdown timer, confirmation, cancellation, and automatic expiry release.
-- **6-Hour Occupancy Forecast**: Seasonal hour-of-week + recent trend blend with dashed forecast chart styling and honest confidence labels.
-- **Operator Dashboard**: Live occupancy gauge, instant price/capacity/hours editor (broadcasts immediately to the driver map), and 12-hour revenue & peak-demand bar charts.
-
-## Demo Accounts
-| Role | Email | Password |
-| :--- | :--- | :--- |
-| **Driver** | `driver@smartpark.demo` | `demo1234` |
-| **Operator** | `operator@smartpark.demo` | `demo1234` |
-
-*(One-click demo sign-in buttons are also available on `/auth`.)*
+## Core Capabilities (FR-01 – FR-17)
+- **Smart Bay Finder (`/`)**: Pick a driver type (`Employee`, `Visitor`, `EV Driver`, `Accessible Permit Holder`) and time of day (`07:00–20:00`) to highlight the best compatible free bay (shortest drive + walk) and route on an accessible SVG map (encoded by label, SVG pattern, and colour), with a one-line explanation or explicit reason when none is free. Accessible bays are strictly protected — standard bays are never offered as accessible bays.
+- **Site Builder & Demand Setup (`/site-builder`)**: Load the 60-bay, 4-row sample car park (6 accessible, 8 EV, 6 visitor, 40 standard) in one click or build a custom 1–6 row layout; edit bay types, close bays, toggle aisle blocks, entrance, and building door; validate missing or unreachable bays before saving versioned layouts (`v1`, `v2`, ...); configure assumed demand and random seed; or delete the saved site cleanly.
+- **Jira Work Items & What-If Panel (`/work-items`)**: Create the demo work item (`FAC-101: Resurface row C on Friday`) in one click, compare Normal Day vs. Changed Day on the exact same seed, inspect shortfall by bay type and hour, scrub through the day with a 15-minute Time Slider, test physical fixes (temporary overflow bays or suitable standard bay reassignment) with honest verdicts, save/reopen versioned scenarios, and preview/post one idempotent decision report (with Editor vs. Read-Only Viewer permission enforcement).
+- **Rovo Parking Planner Chat (Header → Rovo Chat)**: Engine-grounded plain-language planner that prompts for missing rows/dates, lists valid rows for unknown inputs with zero invented numbers, checks which bay type runs short, tests fixes, and matches the Jira panel byte-for-byte.
 
 ## Running Locally
 
@@ -36,8 +26,13 @@ npm.cmd run dev
 ```
 Open `http://localhost:3000` in your browser.
 
-### 3. Running Backend Tests
+### 3. Running Automated Tests
 ```powershell
-cd backend
-.\.venv\Scripts\python.exe -m pytest -v
+$env:PYTHONPATH="backend"
+.\backend\.venv\Scripts\python.exe -m pytest backend\tests -v
 ```
+
+## Trust & Safety Principles
+- All availability, routes, and shortfalls are **simulated estimates under stated assumptions** (never live sensor data).
+- ParkTwin does not book spaces, guide real drivers, track vehicles, or store personal data.
+- Human review is required before posting any decision report; ParkTwin never alters physical bays.

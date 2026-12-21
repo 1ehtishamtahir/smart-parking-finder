@@ -1,22 +1,30 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
 
 :root {
-  --color-navy: #0B1F3A;
-  --color-blue: #2563EB;
-  --color-teal: #14B8A6;
-  --color-amber: #F59E0B;
-  --color-green: #16A34A;
-  --color-red: #DC2626;
-  --color-slate: #64748B;
-  --color-cloud: #F1F5F9;
+  --jira-bg: #F7F8F9;
+  --jira-surface: #FFFFFF;
+  --jira-surface-subtle: #F1F2F4;
+  --jira-border: #DCDFE4;
+  --jira-ink: #172B4D;
+  --jira-ink-subtle: #44546F;
+  --jira-blue: #0C66E4;
+  --jira-blue-hover: #0055CC;
+  --jira-blue-soft: #E9F2FF;
+  --jira-danger: #C9372C;
+  --jira-danger-soft: #FFECEB;
+  --jira-warn: #A54800;
+  --jira-warn-soft: #FFF7D6;
+  --jira-success: #1F845A;
+  --jira-success-soft: #DCFFF1;
+  --jira-purple: #5E4DB2;
+  --jira-purple-soft: #F3F0FF;
 }
 
 html,
 body {
-  background-color: #F8FAFC;
-  color: var(--color-navy);
-  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+  background-color: var(--jira-bg);
+  color: var(--jira-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -24,35 +32,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Native <dialog> modal scroll containment (Modern Web Guidance) */
 dialog:modal {
   overscroll-behavior: contain;
 }
+
 dialog::backdrop {
-  background: rgba(11, 31, 58, 0.55);
-  backdrop-filter: blur(4px);
+  background: rgba(9, 30, 66, 0.54);
+  backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* Custom Leaflet marker transitions (300ms fade per Section 2.8) */
-.spf-marker-pin {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 300ms ease, box-shadow 200ms ease;
-}
-.spf-marker-pin:hover,
-.spf-marker-pin.spf-selected {
-  transform: scale(1.18);
-  z-index: 1000 !important;
-}
-
-.leaflet-container {
-  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
-  z-index: 1;
-}
-
-/* Focus visibility for keyboard users (Section 2.9) */
 *:focus-visible {
-  outline: 2px solid var(--color-blue);
+  outline: 2px solid var(--jira-blue);
   outline-offset: 2px;
 }
 

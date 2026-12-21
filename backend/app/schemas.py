@@ -1,163 +1,151 @@
-from datetime import datetime
-from typing import Literal, Optional
-from pydantic import BaseModel, EmailStr, Field
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from app.engine.models import (
+    DemandSettings,
+    DriverType,
+    FixSpec,
+    FixTestResult,
+    SimulationResult,
+    SiteLayout,
+    ValidationResult,
+    WhatIfResult,
+)
 
 
-# --- Auth ---
-class RegisterRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
-    email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
-    role: Literal["driver", "operator"] = "driver"
-
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(..., min_length=1, max_length=128)
-
-
-class RefreshRequest(BaseModel):
-    refresh_token: str
-
-
-class UserOut(BaseModel):
-    id: int
+class SiteRecordOut(BaseModel):
+    version: int
     name: str
-    email: str
-    role: str
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
-class TokenResponse(BaseModel):
-    access_token: str
-    refresh_token: str
-    token_type: str = "bearer"
-    user: UserOut
-
-
-# --- Lots & Availability ---
-class ForecastPoint(BaseModel):
-    hour_offset: int
-    timestamp: datetime
-    label: str
-    predicted_free_spots: int
-    predicted_occupancy_pct: int
-    confidence: Literal["High", "Medium", "Low"]
-
-
-class LotSummary(BaseModel):
-    id: int
-    operator_id: int
-    name: str
-    neighborhood: str
-    address: str
-    lat: float
-    lng: float
-    total_spots: int
-    free_spots: int
-    occupancy_pct: int
-    availability_tier: Literal["plenty", "filling", "almost_full", "closed"]
-    price_per_hour: float
-    dynamic_price_hint: Optional[str] = None
-    open_time: str
-    close_time: str
-    amenities: dict
-    is_active: bool
-    rating: float
-    distance_km: Optional[float] = None
-    walk_minutes: Optional[int] = None
-    score: Optional[float] = None
-    recommendation_reason: Optional[str] = None
-    last_updated: datetime
-    is_stale: bool = False
-    is_simulated: bool = True
-    is_favorite: bool = False
-
-
-class LotDetail(LotSummary):
-    forecast: list[ForecastPoint] = []
-
-
-class LotListResponse(BaseModel):
-    lots: list[LotSummary]
-    total: int
-    center_lat: float
-    center_lng: float
-    preset: str
-    is_simulated: bool = True
-
-
-class ForecastResponse(BaseModel):
-    lot_id: int
-    lot_name: str
-    total_spots: int
-    current_free_spots: int
-    model_name: str
-    summary: str
-    points: list[ForecastPoint]
-
-
-# --- Reservations ---
-class HoldRequest(BaseModel):
-    lot_id: int
-    start_time: datetime
-    end_time: datetime
-    plate: str = Field(..., min_length=2, max_length=24)
-
-
-class ReservationOut(BaseModel):
-    id: int
-    user_id: int
-    lot_id: int
-    lot_name: str
-    lot_address: str
-    lot_lat: float
-    lot_lng: float
-    start_time: datetime
-    end_time: datetime
-    plate: str
-    status: Literal["held", "confirmed", "cancelled", "expired"]
-    price_total: float
-    hold_expires_at: Optional[datetime] = None
-    seconds_remaining: Optional[int] = None
+    layout: SiteLayout
+    default_demand: DemandSettings
+    validation: ValidationResult
     created_at: datetime
 
 
-# --- Operator ---
-class OperatorLotUpdate(BaseModel):
-    total_spots: Optional[int] = Field(None, ge=1, le=5000)
-    price_per_hour: Optional[float] = Field(None, ge=0.0, le=200.0)
-    open_time: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    close_time: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    is_active: Optional[bool] = None
-    free_spots: Optional[int] = Field(None, ge=0, le=5000)
+class SiteResponse(BaseModel):
+    site: SiteRecordOut | None
+    baseline: SimulationResult | None = None
 
 
-class HourlyStat(BaseModel):
-    hour: str
-    occupancy_pct: int
-    revenue: float
+class SaveSiteRequest(BaseModel):
+    layout: SiteLayout
+    default_demand: DemandSettings | None = None
 
 
-class OperatorLotStats(BaseModel):
-    lot_id: int
-    lot_name: str
-    total_spots: int
-    free_spots: int
-    occupied_spots: int
-    occupancy_pct: int
-    price_per_hour: float
-    active_holds: int
-    confirmed_bookings_today: int
-    estimated_daily_revenue: float
-    peak_hour: str
-    hourly_stats: list[HourlyStat]
+class UpdateDemandRequest(BaseModel):
+    demand: DemandSettings
 
 
-# --- Simulator ---
-class SimEventRequest(BaseModel):
-    lot_id: int
-    free_spots: Optional[int] = Field(None, ge=0)
-    delta: Optional[int] = None
+class FindBayRequest(BaseModel):
+    driver_type: DriverType
+    time_minute: int = Field(ge=420, le=1200)
+    closed_rows: list[str] = Field(default_factory=list)
+    demand: DemandSettings | None = None
+
+
+class WhatIfRequest(BaseModel):
+    closed_rows: list[str] = Field(default_factory=list)
+    target_date: date
+    demand: DemandSettings | None = None
+    site_version: int | None = None
+
+
+class TestFixRequest(BaseModel):
+    closed_rows: list[str] = Field(default_factory=list)
+    target_date: date
+    fix: FixSpec
+    demand: DemandSettings | None = None
+    site_version: int | None = None
+
+
+class ReportPreviewRequest(BaseModel):
+    work_item_id: int
+    closed_rows: list[str] = Field(default_factory=list)
+    target_date: date
+    demand: DemandSettings | None = None
+    fix: FixSpec | None = None
+    site_version: int | None = None
+
+
+class CreateWorkItemRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    description: str = ""
+    default_rows: list[str] = Field(default_factory=list)
+    target_date: date
+
+
+class PostCommentRequest(BaseModel):
+    closed_rows: list[str] = Field(default_factory=list)
+    target_date: date
+    demand: DemandSettings | None = None
+    fix: FixSpec | None = None
+    site_version: int | None = None
+
+
+class WorkItemCommentOut(BaseModel):
+    id: int
+    work_item_id: int
+    idempotency_key: str
+    author_role: str
+    body_markdown: str
+    metadata: dict[str, Any]
+    created_at: datetime
+
+
+class WorkItemOut(BaseModel):
+    id: int
+    key: str
+    title: str
+    description: str
+    status: str
+    default_rows: list[str]
+    target_date: date
+    created_at: datetime
+    comments: list[WorkItemCommentOut] = Field(default_factory=list)
+
+
+class PostCommentResponse(BaseModel):
+    created: bool
+    duplicate_prevented: bool
+    comment: WorkItemCommentOut
+
+
+class SaveScenarioRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    work_item_id: int | None = None
+    closed_rows: list[str] = Field(default_factory=list)
+    target_date: date
+    demand: DemandSettings | None = None
+    fix: FixSpec | None = None
+    site_version: int | None = None
+
+
+class SavedScenarioOut(BaseModel):
+    id: int
+    name: str
+    work_item_id: int | None
+    site_version: int
+    closed_rows: list[str]
+    target_date: date
+    demand: DemandSettings
+    fix: FixSpec | None
+    created_at: datetime
+
+
+class ScenarioReplayResponse(BaseModel):
+    scenario: SavedScenarioOut
+    layout: SiteLayout
+    latest_site_version: int | None
+    is_historical_site: bool
+    what_if: WhatIfResult
+    fix_result: FixTestResult | None = None
+
+
+class RovoChatRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    message: str = Field(min_length=1, max_length=600)
+    demand_override: DemandSettings | None = None

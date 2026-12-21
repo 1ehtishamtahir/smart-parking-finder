@@ -1,256 +1,220 @@
 import type {
-  ForecastResponse,
-  LotDetail,
-  LotListResponse,
-  LotSummary,
-  OperatorLotStats,
-  RankingPreset,
-  Reservation,
-  TokenResponse,
-  User,
+  BayFinderResult,
+  DemandSettings,
+  DriverType,
+  FixSpec,
+  FixTestResult,
+  PostCommentResponse,
+  ReportPreview,
+  RovoTurnResult,
+  SavedScenario,
+  ScenarioReplayResponse,
+  SiteLayout,
+  SiteResponse,
+  UserRole,
+  WhatIfResult,
+  WorkItem,
 } from "./types";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-export const WS_BASE = API_BASE.replace(/^http/, "ws");
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-const TOKEN_KEY = "spf_access_token";
-const REFRESH_KEY = "spf_refresh_token";
-const USER_KEY = "spf_user";
-
-export function getStoredToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(TOKEN_KEY);
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
-export function getStoredUser(): User | null {
-  if (typeof window === "undefined") return null;
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
+async function request<T>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    role?: UserRole;
+  } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-ParkTwin-Role": options.role || "editor",
+  };
+
+  let res: Response;
   try {
-    return JSON.parse(raw) as User;
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method || "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      cache: "no-store",
+    });
   } catch {
-    return null;
-  }
-}
-
-export function saveAuthSession(data: TokenResponse): void {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(TOKEN_KEY, data.access_token);
-  localStorage.setItem(REFRESH_KEY, data.refresh_token);
-  localStorage.setItem(USER_KEY, JSON.stringify(data.user));
-}
-
-export function clearAuthSession(): void {
-  if (typeof window === "undefined") return;
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  localStorage.removeItem(USER_KEY);
-}
-
-let refreshInFlight: Promise<string | null> | null = null;
-
-async function refreshAccessToken(): Promise<string | null> {
-  if (typeof window === "undefined") return null;
-  const refresh = localStorage.getItem(REFRESH_KEY);
-  if (!refresh) return null;
-
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      try {
-        const refRes = await fetch(`${API_BASE}/auth/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refresh }),
-        });
-        if (!refRes.ok) {
-          clearAuthSession();
-          window.dispatchEvent(new Event("spf:auth-expired"));
-          return null;
-        }
-        const refData = (await refRes.json()) as TokenResponse;
-        saveAuthSession(refData);
-        return refData.access_token;
-      } catch {
-        return null;
-      } finally {
-        refreshInFlight = null;
-      }
-    })();
-  }
-  return refreshInFlight;
-}
-
-const NO_REFRESH_PATHS = new Set(["/auth/login", "/auth/register", "/auth/refresh"]);
-
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
-  const headers = new Headers(init.headers);
-  if (!headers.has("Content-Type") && init.body) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  let res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-
-  // Attempt transparent, deduplicated refresh on 401 (including /auth/me)
-  if (res.status === 401 && typeof window !== "undefined" && !NO_REFRESH_PATHS.has(path)) {
-    const newToken = await refreshAccessToken();
-    if (newToken) {
-      headers.set("Authorization", `Bearer ${newToken}`);
-      res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-    }
+    throw new ApiError(
+      0,
+      "Unable to reach the ParkTwin backend (port 8000). Confirm the FastAPI server is running."
+    );
   }
 
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
+    let message = `Request failed (${res.status})`;
     try {
-      const err = await res.json();
-      if (err?.detail) {
-        detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        message = data.detail;
+      } else if (Array.isArray(data?.detail)) {
+        message = data.detail
+          .map((d: { msg?: string }) => d?.msg || "Validation error")
+          .join("; ");
       }
     } catch {
-      // ignore
+      // ignore non-JSON body
     }
-    throw new Error(detail);
+    throw new ApiError(res.status, message);
   }
 
-  return res.json() as Promise<T>;
+  return (await res.json()) as T;
 }
 
-// --- Auth ---
-export async function loginUser(email: string, password: string): Promise<TokenResponse> {
-  return apiFetch<TokenResponse>("/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email, password }),
-  });
-}
+export const api = {
+  getSite: (role: UserRole = "editor") => request<SiteResponse>("/api/site", { role }),
 
-export async function registerUser(
-  name: string,
-  email: string,
-  password: string,
-  role: "driver" | "operator"
-): Promise<TokenResponse> {
-  return apiFetch<TokenResponse>("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ name, email, password, role }),
-  });
-}
+  loadSampleSite: (role: UserRole) =>
+    request<SiteResponse>("/api/site/sample", { method: "POST", role }),
 
-export async function fetchCurrentUser(): Promise<User> {
-  return apiFetch<User>("/auth/me");
-}
+  saveSite: (layout: SiteLayout, defaultDemand: DemandSettings | undefined, role: UserRole) =>
+    request<SiteResponse>("/api/site", {
+      method: "POST",
+      body: { layout, default_demand: defaultDemand },
+      role,
+    }),
 
-// --- Lots ---
-export interface LotQueryParams {
-  lat?: number;
-  lng?: number;
-  radius_km?: number;
-  q?: string;
-  max_price?: number | null;
-  ev?: boolean;
-  covered?: boolean;
-  open_24_7?: boolean;
-  available_only?: boolean;
-  preset?: RankingPreset;
-}
+  updateSiteDemand: (demand: DemandSettings, role: UserRole) =>
+    request<SiteResponse>("/api/site/demand", {
+      method: "PUT",
+      body: { demand },
+      role,
+    }),
 
-export async function fetchLots(
-  params: LotQueryParams = {},
-  signal?: AbortSignal
-): Promise<LotListResponse> {
-  const qs = new URLSearchParams();
-  if (params.lat !== undefined) qs.set("lat", String(params.lat));
-  if (params.lng !== undefined) qs.set("lng", String(params.lng));
-  if (params.radius_km !== undefined) qs.set("radius_km", String(params.radius_km));
-  if (params.q) qs.set("q", params.q);
-  if (params.max_price !== undefined && params.max_price !== null) {
-    qs.set("max_price", String(params.max_price));
-  }
-  if (params.ev) qs.set("ev", "true");
-  if (params.covered) qs.set("covered", "true");
-  if (params.open_24_7) qs.set("open_24_7", "true");
-  if (params.available_only) qs.set("available_only", "true");
-  if (params.preset) qs.set("preset", params.preset);
-  return apiFetch<LotListResponse>(`/lots?${qs.toString()}`, { signal });
-}
+  deleteSite: (role: UserRole) =>
+    request<{ deleted: boolean; message: string }>("/api/site", { method: "DELETE", role }),
 
-export async function fetchLotDetail(id: number, lat?: number, lng?: number): Promise<LotDetail> {
-  const qs = new URLSearchParams();
-  if (lat !== undefined) qs.set("lat", String(lat));
-  if (lng !== undefined) qs.set("lng", String(lng));
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return apiFetch<LotDetail>(`/lots/${id}${suffix}`);
-}
+  findBay: (
+    payload: {
+      driver_type: DriverType;
+      time_minute: number;
+      closed_rows?: string[];
+      demand?: DemandSettings;
+    },
+    role: UserRole
+  ) => request<BayFinderResult>("/api/find-bay", { method: "POST", body: payload, role }),
 
-export async function fetchLotForecast(id: number): Promise<ForecastResponse> {
-  return apiFetch<ForecastResponse>(`/lots/${id}/forecast`);
-}
+  runWhatIf: (
+    payload: {
+      closed_rows: string[];
+      target_date: string;
+      demand?: DemandSettings;
+      site_version?: number;
+    },
+    role: UserRole
+  ) => request<WhatIfResult>("/api/what-if", { method: "POST", body: payload, role }),
 
-export async function toggleFavoriteLot(id: number, currentlyFav: boolean): Promise<{ favorited: boolean }> {
-  return apiFetch<{ favorited: boolean }>(`/lots/${id}/favorite`, {
-    method: currentlyFav ? "DELETE" : "POST",
-  });
-}
+  testFix: (
+    payload: {
+      closed_rows: string[];
+      target_date: string;
+      fix: FixSpec;
+      demand?: DemandSettings;
+      site_version?: number;
+    },
+    role: UserRole
+  ) => request<FixTestResult>("/api/test-fix", { method: "POST", body: payload, role }),
 
-// --- Reservations ---
-export async function createHold(payload: {
-  lot_id: number;
-  start_time: string;
-  end_time: string;
-  plate: string;
-}): Promise<Reservation> {
-  return apiFetch<Reservation>("/reservations/hold", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
+  previewReport: (
+    payload: {
+      work_item_id: number;
+      closed_rows: string[];
+      target_date: string;
+      demand?: DemandSettings;
+      fix?: FixSpec | null;
+      site_version?: number;
+    },
+    role: UserRole
+  ) => request<ReportPreview>("/api/report-preview", { method: "POST", body: payload, role }),
 
-export async function confirmReservation(id: number): Promise<Reservation> {
-  return apiFetch<Reservation>(`/reservations/${id}/confirm`, {
-    method: "POST",
-  });
-}
+  listWorkItems: (role: UserRole) => request<{ items: WorkItem[] }>("/api/work-items", { role }),
 
-export async function cancelReservation(id: number): Promise<Reservation> {
-  return apiFetch<Reservation>(`/reservations/${id}`, {
-    method: "DELETE",
-  });
-}
+  createDemoWorkItem: (role: UserRole) =>
+    request<{ created: boolean; item: WorkItem }>("/api/work-items/demo", {
+      method: "POST",
+      role,
+    }),
 
-export async function fetchMyReservations(): Promise<Reservation[]> {
-  return apiFetch<Reservation[]>("/me/reservations");
-}
+  createWorkItem: (
+    payload: {
+      title: string;
+      description: string;
+      default_rows: string[];
+      target_date: string;
+    },
+    role: UserRole
+  ) => request<{ item: WorkItem }>("/api/work-items", { method: "POST", body: payload, role }),
 
-// --- Operator ---
-export async function fetchOperatorLots(): Promise<LotSummary[]> {
-  return apiFetch<LotSummary[]>("/operator/lots");
-}
+  getWorkItem: (id: number, role: UserRole) =>
+    request<{ item: WorkItem }>(`/api/work-items/${id}`, { role }),
 
-export async function updateOperatorLot(
-  lotId: number,
-  payload: {
-    total_spots?: number;
-    price_per_hour?: number;
-    open_time?: string;
-    close_time?: string;
-    is_active?: boolean;
-    free_spots?: number;
-  }
-): Promise<LotSummary> {
-  return apiFetch<LotSummary>(`/operator/lots/${lotId}`, {
-    method: "PATCH",
-    body: JSON.stringify(payload),
-  });
-}
+  postWorkItemComment: (
+    workItemId: number,
+    payload: {
+      closed_rows: string[];
+      target_date: string;
+      demand?: DemandSettings;
+      fix?: FixSpec | null;
+      site_version?: number;
+    },
+    role: UserRole
+  ) =>
+    request<PostCommentResponse>(`/api/work-items/${workItemId}/comments`, {
+      method: "POST",
+      body: payload,
+      role,
+    }),
 
-export async function fetchOperatorLotStats(lotId: number): Promise<OperatorLotStats> {
-  return apiFetch<OperatorLotStats>(`/operator/lots/${lotId}/stats`);
-}
+  listScenarios: (role: UserRole) =>
+    request<{ scenarios: SavedScenario[] }>("/api/scenarios", { role }),
 
-// --- Simulator ---
-export async function toggleSimulator(): Promise<{ enabled: boolean }> {
-  return apiFetch<{ enabled: boolean }>("/sim/toggle", { method: "POST" });
-}
+  saveScenario: (
+    payload: {
+      name: string;
+      work_item_id?: number | null;
+      closed_rows: string[];
+      target_date: string;
+      demand?: DemandSettings;
+      fix?: FixSpec | null;
+      site_version?: number;
+    },
+    role: UserRole
+  ) => request<{ scenario: SavedScenario }>("/api/scenarios", { method: "POST", body: payload, role }),
+
+  replayScenario: (id: number, useLatestSite: boolean, role: UserRole) =>
+    request<ScenarioReplayResponse>(
+      `/api/scenarios/${id}/replay?use_latest_site=${useLatestSite ? "true" : "false"}`,
+      { role }
+    ),
+
+  deleteScenario: (id: number, role: UserRole) =>
+    request<{ deleted: boolean }>(`/api/scenarios/${id}`, { method: "DELETE", role }),
+
+  rovoChat: (
+    payload: {
+      session_id: string;
+      message: string;
+      demand_override?: DemandSettings | null;
+    },
+    role: UserRole
+  ) => request<RovoTurnResult>("/api/rovo/chat", { method: "POST", body: payload, role }),
+
+  resetRovoSession: (sessionId: string, role: UserRole) =>
+    request<{ reset: boolean }>(`/api/rovo/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+      role,
+    }),
+};

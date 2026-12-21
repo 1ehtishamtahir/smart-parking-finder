@@ -1,104 +1,80 @@
+from __future__ import annotations
+
 from datetime import datetime, timezone
-from sqlalchemy import (
-    Boolean,
-    Column,
-    DateTime,
-    Float,
-    ForeignKey,
-    Index,
-    Integer,
-    JSON,
-    String,
-    UniqueConstraint,
-)
+
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
+
 from app.database import Base
 
 
-def utcnow() -> datetime:
+def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class User(Base):
-    __tablename__ = "users"
+class SiteVersion(Base):
+    __tablename__ = "site_versions"
 
     id = Column(Integer, primary_key=True, index=True)
+    version = Column(Integer, nullable=False, unique=True, index=True)
     name = Column(String(120), nullable=False)
-    email = Column(String(255), unique=True, index=True, nullable=False)
-    password_hash = Column(String(255), nullable=False)
-    role = Column(String(20), nullable=False, default="driver")  # driver | operator | admin
-    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    lots = relationship("ParkingLot", back_populates="operator")
-    reservations = relationship("Reservation", back_populates="user")
-    favorites = relationship("Favorite", back_populates="user")
+    layout_json = Column(Text, nullable=False)
+    default_demand_json = Column(Text, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class ParkingLot(Base):
-    __tablename__ = "parking_lots"
+class WorkItem(Base):
+    __tablename__ = "work_items"
 
     id = Column(Integer, primary_key=True, index=True)
-    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    key = Column(String(32), nullable=False, unique=True, index=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    status = Column(String(40), nullable=False, default="In Review")
+    default_rows_json = Column(Text, nullable=False, default="[]")
+    target_date = Column(String(16), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    comments = relationship(
+        "WorkItemComment",
+        back_populates="work_item",
+        cascade="all, delete-orphan",
+        order_by="WorkItemComment.created_at.desc()",
+    )
+
+
+class WorkItemComment(Base):
+    __tablename__ = "work_item_comments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    work_item_id = Column(Integer, ForeignKey("work_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    idempotency_key = Column(String(64), nullable=False, unique=True, index=True)
+    author_role = Column(String(40), nullable=False, default="Facilities Manager")
+    body_markdown = Column(Text, nullable=False)
+    metadata_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    work_item = relationship("WorkItem", back_populates="comments")
+
+
+class SavedScenario(Base):
+    __tablename__ = "saved_scenarios"
+
+    id = Column(Integer, primary_key=True, index=True)
     name = Column(String(160), nullable=False)
-    neighborhood = Column(String(100), nullable=False, default="Downtown")
-    address = Column(String(255), nullable=False)
-    lat = Column(Float, nullable=False, index=True)
-    lng = Column(Float, nullable=False, index=True)
-    total_spots = Column(Integer, nullable=False)
-    price_per_hour = Column(Float, nullable=False)
-    open_time = Column(String(10), nullable=False, default="00:00")
-    close_time = Column(String(10), nullable=False, default="23:59")
-    amenities = Column(JSON, nullable=False, default=dict)
-    is_active = Column(Boolean, nullable=False, default=True)
-    rating = Column(Float, nullable=False, default=4.5)
-    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    operator = relationship("User", back_populates="lots")
-    snapshots = relationship("OccupancySnapshot", back_populates="lot", cascade="all, delete-orphan")
-    reservations = relationship("Reservation", back_populates="lot")
+    work_item_id = Column(Integer, ForeignKey("work_items.id", ondelete="SET NULL"), nullable=True)
+    site_version = Column(Integer, nullable=False)
+    closed_rows_json = Column(Text, nullable=False)
+    target_date = Column(String(16), nullable=False)
+    demand_json = Column(Text, nullable=False)
+    fix_json = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class OccupancySnapshot(Base):
-    __tablename__ = "occupancy_snapshots"
+class RovoSession(Base):
+    __tablename__ = "rovo_sessions"
 
-    id = Column(Integer, primary_key=True, index=True)
-    lot_id = Column(Integer, ForeignKey("parking_lots.id", ondelete="CASCADE"), nullable=False)
-    free_spots = Column(Integer, nullable=False)
-    ts = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    lot = relationship("ParkingLot", back_populates="snapshots")
-
-    __table_args__ = (
-        Index("ix_occupancy_snapshots_lot_ts", "lot_id", "ts"),
-    )
-
-
-class Reservation(Base):
-    __tablename__ = "reservations"
-
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    lot_id = Column(Integer, ForeignKey("parking_lots.id"), nullable=False, index=True)
-    start_time = Column(DateTime(timezone=True), nullable=False)
-    end_time = Column(DateTime(timezone=True), nullable=False)
-    plate = Column(String(24), nullable=False)
-    status = Column(String(20), nullable=False, default="held")  # held | confirmed | cancelled | expired
-    price_total = Column(Float, nullable=False)
-    hold_expires_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    user = relationship("User", back_populates="reservations")
-    lot = relationship("ParkingLot", back_populates="reservations")
-
-
-class Favorite(Base):
-    __tablename__ = "favorites"
-
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    lot_id = Column(Integer, ForeignKey("parking_lots.id", ondelete="CASCADE"), primary_key=True)
-    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    user = relationship("User", back_populates="favorites")
-    __table_args__ = (
-        UniqueConstraint("user_id", "lot_id", name="uq_favorites_user_lot"),
-    )
+    id = Column(String(64), primary_key=True, index=True)
+    state_json = Column(Text, nullable=False, default="{}")
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)

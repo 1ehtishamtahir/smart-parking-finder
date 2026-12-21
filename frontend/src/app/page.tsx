@@ -1,461 +1,421 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
+import React, { useState } from "react";
+import Link from "next/link";
 import {
-  Search,
-  SlidersHorizontal,
-  Zap,
-  Umbrella,
+  Accessibility,
+  AlertTriangle,
+  Building2,
+  Car,
+  CheckCircle2,
   Clock,
-  DollarSign,
-  Radio,
-  MapPin,
-  ChevronUp,
-  ChevronDown,
+  Compass,
+  Navigation,
   RefreshCw,
+  SlidersHorizontal,
+  UserCheck,
+  Zap,
 } from "lucide-react";
-import { fetchLots, toggleFavoriteLot, WS_BASE } from "@/lib/api";
-import type { LiveUpdatePayload, LotSummary, RankingPreset } from "@/lib/types";
-import { LotCard } from "@/components/LotCard";
-import { ReservationModal } from "@/components/ReservationModal";
-import { useAuth } from "@/context/AuthContext";
-import { useToast } from "@/components/ToastProvider";
+import { api, ApiError } from "@/lib/api";
+import type { BayFinderResult, DemandSettings, DriverType } from "@/lib/types";
+import { useParkTwin } from "@/context/ParkTwinContext";
+import { CarParkMap } from "@/components/CarParkMap";
+import { DemandControls } from "@/components/DemandControls";
+import { BayTypeGauges } from "@/components/BayTypeGauges";
 
-const ParkingMap = dynamic(() => import("@/components/ParkingMap"), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-full bg-[#F1F5F9] flex items-center justify-center text-sm text-[#64748B]">
-      Loading interactive map...
-    </div>
-  ),
-});
-
-const SF_DESTINATIONS: { label: string; lat: number; lng: number }[] = [
-  { label: "Union Square", lat: 37.7879, lng: -122.4075 },
-  { label: "SoMa / Moscone", lat: 37.7839, lng: -122.4025 },
-  { label: "Embarcadero", lat: 37.7946, lng: -122.3955 },
-  { label: "Mission District", lat: 37.7595, lng: -122.4215 },
-  { label: "Fisherman's Wharf", lat: 37.8070, lng: -122.4150 },
-  { label: "Chase Center", lat: 37.7680, lng: -122.3877 },
+const DRIVER_OPTIONS: {
+  id: DriverType;
+  label: string;
+  bayRule: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: "employee", label: "Employee", bayRule: "Standard bays only", icon: Car },
+  { id: "visitor", label: "Visitor", bayRule: "Visitor bays only", icon: UserCheck },
+  { id: "ev", label: "EV Driver", bayRule: "EV charger bays only", icon: Zap },
+  {
+    id: "permit_holder",
+    label: "Permit Holder",
+    bayRule: "Accessible bays only (never standard)",
+    icon: Accessibility,
+  },
 ];
 
-const PRESETS: { id: RankingPreset; label: string }[] = [
-  { id: "balanced", label: "Smart Pick" },
-  { id: "closest", label: "Closest" },
-  { id: "cheapest", label: "Cheapest" },
-  { id: "safest", label: "Safest Bet" },
-];
+function formatMinute(m: number): string {
+  const h = Math.floor(m / 60);
+  const mins = m % 60;
+  return `${String(h).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
 
-export default function HomePage() {
-  const { user } = useAuth();
-  const { showToast } = useToast();
+export default function SmartBayFinderPage() {
+  const { site, loadingSite, siteError, role, loadSampleSite, refreshSite } = useParkTwin();
 
-  const [lots, setLots] = useState<LotSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [center, setCenter] = useState<[number, number]>([37.7879, -122.4075]);
-  const [searchText, setSearchText] = useState("");
-  const [preset, setPreset] = useState<RankingPreset>("balanced");
-  const [evOnly, setEvOnly] = useState(false);
-  const [coveredOnly, setCoveredOnly] = useState(false);
-  const [open24Only, setOpen24Only] = useState(false);
-  const [underSixOnly, setUnderSixOnly] = useState(false);
-  const [availableOnly, setAvailableOnly] = useState(false);
+  const [driverType, setDriverType] = useState<DriverType>("visitor");
+  const [timeMinute, setTimeMinute] = useState<number>(540); // 09:00
+  const [closedRows, setClosedRows] = useState<string[]>([]);
+  const [demand, setDemand] = useState<DemandSettings | null>(null);
+  const [showDemand, setShowDemand] = useState(false);
 
-  const [selectedLotId, setSelectedLotId] = useState<number | null>(null);
-  const [reserveLot, setReserveLot] = useState<LotSummary | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [findError, setFindError] = useState<string | null>(null);
+  const [result, setResult] = useState<BayFinderResult | null>(null);
 
-  const loadLots = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const res = await fetchLots(
-        {
-          lat: center[0],
-          lng: center[1],
-          radius_km: 12,
-          q: searchText.trim() || undefined,
-          max_price: underSixOnly ? 6.0 : null,
-          ev: evOnly,
-          covered: coveredOnly,
-          open_24_7: open24Only,
-          available_only: availableOnly,
-          preset,
-        },
-        signal
-      );
-      setLots(res.lots);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      showToast(err instanceof Error ? err.message : "Failed to load parking lots", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [center, searchText, underSixOnly, evOnly, coveredOnly, open24Only, availableOnly, preset, showToast]);
+  const activeDemand = demand || site?.default_demand || null;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      loadLots(controller.signal);
-    }, 150);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [loadLots]);
+  const toggleRowClosure = (row: string) => {
+    setResult(null);
+    setFindError(null);
+    setClosedRows((prev) =>
+      prev.includes(row) ? prev.filter((r) => r !== row) : [...prev, row]
+    );
+  };
 
-  // Live WebSocket feed with automatic reconnect + fallback polling (FR-2)
-  const wsRef = useRef<WebSocket | null>(null);
-  const loadLotsRef = useRef(loadLots);
-  useEffect(() => {
-    loadLotsRef.current = loadLots;
-  }, [loadLots]);
-
-  useEffect(() => {
-    let closedByUnmount = false;
-    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-    let pollInterval: ReturnType<typeof setInterval> | null = null;
-
-    const applyUpdates = (updates: LiveUpdatePayload[]) => {
-      const byId = new Map(updates.map((u) => [u.lot_id, u]));
-      setLots((prev) =>
-        prev.map((lot) => {
-          const u = byId.get(lot.id);
-          if (!u) return lot;
-          return {
-            ...lot,
-            free_spots: u.free_spots,
-            total_spots: u.total_spots,
-            occupancy_pct: u.occupancy_pct,
-            availability_tier: u.availability_tier,
-            price_per_hour: u.price_per_hour,
-            is_active: u.is_active,
-            last_updated: u.last_updated,
-            is_stale: false,
-          };
-        })
-      );
-    };
-
-    const connect = () => {
-      try {
-        const ws = new WebSocket(`${WS_BASE}/ws/availability`);
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          setWsConnected(true);
-          if (pollInterval) {
-            clearInterval(pollInterval);
-            pollInterval = null;
-          }
-        };
-
-        ws.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data);
-            if (msg.type === "availability_update") {
-              applyUpdates([msg as LiveUpdatePayload]);
-            } else if (msg.type === "snapshot" && Array.isArray(msg.lots)) {
-              applyUpdates(msg.lots as LiveUpdatePayload[]);
-            }
-          } catch {
-            // ignore malformed frame
-          }
-        };
-
-        ws.onclose = () => {
-          setWsConnected(false);
-          if (!closedByUnmount) {
-            if (!pollInterval) {
-              pollInterval = setInterval(() => loadLotsRef.current(), 8000);
-            }
-            reconnectTimeout = setTimeout(connect, 3500);
-          }
-        };
-
-        ws.onerror = () => {
-          ws.close();
-        };
-      } catch {
-        setWsConnected(false);
-      }
-    };
-
-    connect();
-    return () => {
-      closedByUnmount = true;
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      if (pollInterval) clearInterval(pollInterval);
-      wsRef.current?.close();
-    };
-  }, []);
-
-  const handleToggleFavorite = async (lot: LotSummary) => {
-    if (!user) {
-      showToast("Sign in to save favourite parking lots.", "info");
+  const handleFindBay = async () => {
+    if (!site || !activeDemand) return;
+    if (activeDemand.visitor_share + activeDemand.ev_share + activeDemand.permit_share > 100) {
+      setFindError("Driver type shares exceed 100%. Adjust Demand Settings before searching.");
+      setResult(null);
       return;
     }
+
+    setFinding(true);
+    setFindError(null);
     try {
-      const res = await toggleFavoriteLot(lot.id, lot.is_favorite);
-      setLots((prev) =>
-        prev.map((l) => (l.id === lot.id ? { ...l, is_favorite: res.favorited } : l))
+      const res = await api.findBay(
+        {
+          driver_type: driverType,
+          time_minute: timeMinute,
+          closed_rows: closedRows,
+          demand: activeDemand,
+        },
+        role
       );
-      showToast(res.favorited ? `Saved ${lot.name}` : `Removed ${lot.name}`, "success");
+      setResult(res);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not update favorite", "error");
+      setResult(null);
+      setFindError(err instanceof ApiError ? err.message : "Failed to run Smart Bay Finder.");
+    } finally {
+      setFinding(false);
     }
   };
 
-  const activeFilterCount = useMemo(
-    () => [evOnly, coveredOnly, open24Only, underSixOnly, availableOnly].filter(Boolean).length,
-    [evOnly, coveredOnly, open24Only, underSixOnly, availableOnly]
-  );
+  // Loading state
+  if (loadingSite) {
+    return (
+      <div className="rounded-xl border border-[#DCDFE4] bg-white p-12 text-center text-sm text-[#44546F]">
+        Loading ParkTwin car park model...
+      </div>
+    );
+  }
 
-  return (
-    <div className="flex flex-col lg:flex-row h-[calc(100vh-4rem)] max-h-[calc(100vh-4rem)] min-h-0 overflow-hidden relative">
-      {/* Left / Bottom Panel: Search, Filters & Ranked Lots */}
-      <aside
-        aria-label="Parking search and recommendations"
-        className={`order-2 lg:order-1 w-full lg:w-[440px] xl:w-[480px] min-h-0 overflow-hidden bg-[#F8FAFC] border-t lg:border-t-0 lg:border-r border-slate-200 flex flex-col z-20 transition-all duration-300 ${
-          sheetExpanded ? "h-[75%] lg:h-full" : "h-[45%] lg:h-full"
-        }`}
+  // Error state
+  if (siteError) {
+    return (
+      <div
+        role="alert"
+        className="rounded-xl border border-[#C9372C] bg-[#FFECEB] p-6 space-y-3"
       >
-        {/* Mobile sheet drag/toggle handle */}
+        <div className="flex items-center gap-2 text-[#AE2E24] font-semibold">
+          <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+          <span>Unable to load car park site</span>
+        </div>
+        <p className="text-sm text-[#AE2E24]">{siteError}</p>
         <button
           type="button"
-          onClick={() => setSheetExpanded((prev) => !prev)}
-          className="lg:hidden w-full py-2 flex items-center justify-center gap-1.5 bg-white border-b border-slate-200 text-xs font-semibold text-[#0B1F3A]"
-          aria-label={sheetExpanded ? "Collapse lot list" : "Expand lot list"}
+          onClick={() => void refreshSite()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#C9372C] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#AE2E24]"
         >
-          {sheetExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          <span>{lots.length} lots found · {sheetExpanded ? "Show more map" : "Expand list"}</span>
+          <RefreshCw className="w-4 h-4" />
+          Retry
         </button>
+      </div>
+    );
+  }
 
-        {/* Search & Filter Header */}
-        <div className="p-4 bg-white border-b border-slate-200 space-y-3 shrink-0">
-          {/* Search input */}
-          <div className="relative">
-            <Search
-              className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Search neighborhood, garage, or street..."
-              aria-label="Search parking lots"
-              className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-300 bg-[#F8FAFC] text-sm text-[#0B1F3A] placeholder:text-[#64748B] focus:bg-white focus:border-[#2563EB]"
-            />
-          </div>
-
-          {/* Quick SF destinations */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {SF_DESTINATIONS.map((dest) => {
-              const active =
-                Math.abs(center[0] - dest.lat) < 0.001 && Math.abs(center[1] - dest.lng) < 0.001;
-              return (
-                <button
-                  key={dest.label}
-                  type="button"
-                  onClick={() => {
-                    setCenter([dest.lat, dest.lng]);
-                    setSearchText("");
-                  }}
-                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? "bg-[#0B1F3A] text-white"
-                      : "bg-[#F1F5F9] text-[#0B1F3A] hover:bg-slate-200"
-                  }`}
-                >
-                  <MapPin className="w-3 h-3 text-[#14B8A6]" aria-hidden="true" />
-                  {dest.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Ranking Presets (Section 3.4) */}
-          <div className="flex items-center gap-1.5 bg-[#F1F5F9] p-1 rounded-xl" role="group" aria-label="Recommendation preset">
-            {PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPreset(p.id)}
-                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all ${
-                  preset === p.id
-                    ? "bg-white text-[#2563EB] shadow-xs"
-                    : "text-[#64748B] hover:text-[#0B1F3A]"
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Filter chips */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] mr-1">
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : "Filters"}
-            </span>
-
-            <button
-              type="button"
-              onClick={() => setEvOnly((v) => !v)}
-              aria-pressed={evOnly}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
-                evOnly
-                  ? "bg-[#2563EB] text-white border-[#2563EB]"
-                  : "bg-white text-[#0B1F3A] border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <Zap className="w-3 h-3" aria-hidden="true" /> EV
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCoveredOnly((v) => !v)}
-              aria-pressed={coveredOnly}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
-                coveredOnly
-                  ? "bg-[#2563EB] text-white border-[#2563EB]"
-                  : "bg-white text-[#0B1F3A] border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <Umbrella className="w-3 h-3" aria-hidden="true" /> Covered
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOpen24Only((v) => !v)}
-              aria-pressed={open24Only}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
-                open24Only
-                  ? "bg-[#2563EB] text-white border-[#2563EB]"
-                  : "bg-white text-[#0B1F3A] border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <Clock className="w-3 h-3" aria-hidden="true" /> 24/7
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setUnderSixOnly((v) => !v)}
-              aria-pressed={underSixOnly}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
-                underSixOnly
-                  ? "bg-[#2563EB] text-white border-[#2563EB]"
-                  : "bg-white text-[#0B1F3A] border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <DollarSign className="w-3 h-3" aria-hidden="true" /> ≤ $6/hr
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAvailableOnly((v) => !v)}
-              aria-pressed={availableOnly}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border transition-colors ${
-                availableOnly
-                  ? "bg-[#16A34A] text-white border-[#16A34A]"
-                  : "bg-white text-[#0B1F3A] border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              Open Spots Only
-            </button>
-          </div>
+  // Empty state (clean site)
+  if (!site) {
+    return (
+      <div className="max-w-2xl mx-auto rounded-2xl border border-[#DCDFE4] bg-white p-8 text-center space-y-5 shadow-xs">
+        <div className="w-12 h-12 rounded-xl bg-[#E9F2FF] text-[#0C66E4] flex items-center justify-center mx-auto">
+          <Compass className="w-6 h-6" aria-hidden="true" />
         </div>
-
-        {/* Live feed status strip */}
-        <div className="px-4 py-2 bg-[#F1F5F9] border-b border-slate-200 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B1F3A]">
-              <Radio
-                className={`w-3.5 h-3.5 ${wsConnected ? "text-[#16A34A] animate-pulse" : "text-[#F59E0B]"}`}
-                aria-hidden="true"
-              />
-              {wsConnected ? "Live WebSocket Feed" : "Polling Fallback"}
-            </span>
-            <span className="text-[#64748B]">· Simulated SF Sensors</span>
-          </div>
+        <div className="space-y-2">
+          <h1 className="text-xl font-bold text-[#172B4D]">Welcome to ParkTwin</h1>
+          <p className="text-sm text-[#44546F]">
+            No car park site is configured yet. Load the 60-bay, 4-row sample car park in one click to start finding bays and running what-if simulations, or build your own layout.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3">
           <button
             type="button"
-            onClick={() => loadLots()}
-            aria-label="Refresh parking lots"
-            className="inline-flex items-center gap-1 text-[#2563EB] hover:underline font-medium"
+            disabled={role === "viewer"}
+            onClick={() => void loadSampleSite()}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#0C66E4] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0055CC] disabled:opacity-50"
           >
-            <RefreshCw className="w-3 h-3" /> {lots.length} lots
+            <Building2 className="w-4 h-4" />
+            Load 60-Bay Sample Site
           </button>
+          <Link
+            href="/site-builder"
+            className="inline-flex items-center gap-2 rounded-lg border border-[#DCDFE4] bg-white px-5 py-2.5 text-sm font-semibold text-[#172B4D] hover:bg-[#F1F2F4]"
+          >
+            Build My Own
+          </Link>
+        </div>
+        {role === "viewer" && (
+          <p className="text-xs text-[#A54800]">
+            Switch to <strong>Editor</strong> in the top bar to initialize or edit the site.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-[#172B4D]">Smart Bay Finder</h1>
+          <p className="text-sm text-[#44546F]">
+            Choose a simulated driver type and time of day to find the nearest compatible free bay and route.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDemand((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCDFE4] bg-white px-3 py-1.5 text-xs font-semibold text-[#172B4D] hover:bg-[#F1F2F4]"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            {showDemand ? "Hide Demand Assumptions" : "Demand Assumptions"}
+          </button>
+          <Link
+            href="/work-items"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#E9F2FF] border border-[#CCE0FF] px-3 py-1.5 text-xs font-semibold text-[#0055CC] hover:bg-[#CCE0FF]"
+          >
+            Test a Row Closure in Jira →
+          </Link>
+        </div>
+      </div>
+
+      {/* Controls Card */}
+      <div className="rounded-xl border border-[#DCDFE4] bg-white p-4 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+          {/* Driver Type Picker */}
+          <div className="lg:col-span-6 space-y-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wide text-[#44546F]">
+              1. Driver Type
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {DRIVER_OPTIONS.map(({ id, label, bayRule, icon: Icon }) => {
+                const active = driverType === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setDriverType(id);
+                      setResult(null);
+                    }}
+                    className={`flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition ${
+                      active
+                        ? "border-[#0C66E4] bg-[#E9F2FF] text-[#0055CC]"
+                        : "border-[#DCDFE4] bg-white text-[#172B4D] hover:bg-[#F7F8F9]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </div>
+                    <span className="text-[10px] leading-tight opacity-85">{bayRule}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Time of Day Picker */}
+          <div className="lg:col-span-4 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-[#44546F]">
+                2. Time of Day
+              </span>
+              <span className="inline-flex items-center gap-1 text-sm font-bold text-[#0C66E4] tabular-nums">
+                <Clock className="w-3.5 h-3.5" />
+                {formatMinute(timeMinute)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={420}
+              max={1200}
+              step={15}
+              value={timeMinute}
+              onChange={(e) => {
+                setTimeMinute(Number(e.target.value));
+                setResult(null);
+              }}
+              aria-label="Time of day"
+              className="w-full accent-[#0C66E4]"
+            />
+            <div className="flex justify-between text-[10px] text-[#626F86] tabular-nums">
+              <span>07:00</span>
+              <span>10:00</span>
+              <span>13:00</span>
+              <span>16:00</span>
+              <span>20:00</span>
+            </div>
+          </div>
+
+          {/* Find a Bay CTA */}
+          <div className="lg:col-span-2">
+            <button
+              type="button"
+              disabled={finding}
+              onClick={() => void handleFindBay()}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#0C66E4] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0055CC] disabled:opacity-50 shadow-xs"
+            >
+              <Navigation className="w-4 h-4" />
+              {finding ? "Searching..." : "Find a Bay"}
+            </button>
+          </div>
         </div>
 
-        {/* Scrollable Ranked Lot List */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-          {loading ? (
-            Array.from({ length: 4 }).map((_, i) => (
-              <div
-                key={i}
-                className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 animate-pulse"
-              >
-                <div className="h-4 w-2/3 bg-slate-200 rounded" />
-                <div className="h-3 w-1/2 bg-slate-100 rounded" />
-                <div className="h-6 w-1/3 bg-slate-200 rounded-full" />
-                <div className="h-10 w-full bg-slate-100 rounded-lg" />
-              </div>
-            ))
-          ) : lots.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
-              <p className="text-sm font-semibold text-[#0B1F3A]">No parking lots match your filters</p>
-              <p className="text-xs text-[#64748B] mt-1">
-                Try clearing a filter chip or picking another San Francisco neighborhood.
-              </p>
+        {/* Optional Quick What-If Row Closure Preview */}
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#EBECF0] text-xs">
+          <span className="font-semibold text-[#44546F]">
+            Optional what-if closure preview:
+          </span>
+          {site.layout.rows.map((r) => {
+            const closed = closedRows.includes(r);
+            return (
               <button
+                key={r}
                 type="button"
-                onClick={() => {
-                  setSearchText("");
-                  setEvOnly(false);
-                  setCoveredOnly(false);
-                  setOpen24Only(false);
-                  setUnderSixOnly(false);
-                  setAvailableOnly(false);
-                }}
-                className="mt-4 min-h-[44px] px-4 rounded-lg bg-[#2563EB] text-white text-xs font-semibold"
+                onClick={() => toggleRowClosure(r)}
+                className={`rounded-md px-2.5 py-1 font-semibold border transition ${
+                  closed
+                    ? "bg-[#FFECEB] border-[#C9372C] text-[#AE2E24]"
+                    : "bg-white border-[#DCDFE4] text-[#44546F] hover:bg-[#F1F2F4]"
+                }`}
               >
-                Reset All Filters
+                {closed ? `Row ${r} Closed ×` : `Close Row ${r}`}
               </button>
-            </div>
-          ) : (
-            lots.map((lot, idx) => (
-              <LotCard
-                key={lot.id}
-                lot={lot}
-                rank={idx + 1}
-                selected={selectedLotId === lot.id}
-                onSelect={(l) => setSelectedLotId(l.id)}
-                onReserve={(l) => setReserveLot(l)}
-                onToggleFavorite={handleToggleFavorite}
-              />
-            ))
+            );
+          })}
+          {closedRows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setClosedRows([]);
+                setResult(null);
+              }}
+              className="text-xs font-medium text-[#0C66E4] hover:underline ml-1"
+            >
+              Clear closures
+            </button>
           )}
         </div>
-      </aside>
+      </div>
 
-      {/* Right / Top: Map-First Canvas */}
-      <section className="order-1 lg:order-2 flex-1 min-h-0 h-full relative">
-        <ParkingMap
-          lots={lots}
-          center={center}
-          selectedLotId={selectedLotId}
-          onSelectLot={(lot) => setSelectedLotId(lot.id)}
+      {/* Optional Demand Controls */}
+      {showDemand && activeDemand && (
+        <DemandControls
+          value={activeDemand}
+          onChange={(next) => {
+            setDemand(next);
+            setResult(null);
+          }}
         />
-      </section>
+      )}
 
-      {/* Native <dialog> Hold & Confirm Modal */}
-      <ReservationModal
-        key={reserveLot?.id ?? "closed"}
-        lot={reserveLot}
-        onClose={() => setReserveLot(null)}
-        onBooked={() => loadLots()}
+      {/* Error State (never looks like 0 shortfall or valid result) */}
+      {findError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#C9372C] bg-[#FFECEB] p-4 flex items-start gap-3 text-sm text-[#AE2E24]"
+        >
+          <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <div className="font-bold">Simulation Could Not Run</div>
+            <p>{findError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Result Banner */}
+      {result && !findError && (
+        <div className="space-y-3">
+          {result.found ? (
+            <div className="rounded-xl border border-[#1F845A] bg-[#DCFFF1] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <CheckCircle2 className="w-6 h-6 text-[#1F845A] shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-bold text-[#164B35]">
+                        Recommended Bay: {result.bay_id}
+                      </span>
+                      <span className="rounded-full bg-white border border-[#1F845A]/30 px-2.5 py-0.5 text-xs font-semibold text-[#164B35] tabular-nums">
+                        {result.drive_distance_m}m drive + {result.walk_distance_m}m walk = {result.total_distance_m}m total
+                      </span>
+                    </div>
+                    <p className="text-sm text-[#164B35] mt-1">{result.explanation}</p>
+                  </div>
+                </div>
+                <span className="text-xs font-medium text-[#164B35]/80">
+                  Seed {activeDemand?.seed} · Site v{site.version} · Simulated
+                </span>
+              </div>
+
+              {result.route_steps && result.route_steps.length > 0 && (
+                <div className="rounded-lg bg-white/85 border border-[#1F845A]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#164B35]">
+                  <ol className="flex flex-wrap items-center gap-x-4 gap-y-1 list-decimal list-inside">
+                    {result.route_steps.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                  {result.alternative_free_bays && result.alternative_free_bays.length > 0 && (
+                    <span className="font-semibold">
+                      Next nearest compatible: {result.alternative_free_bays.join(", ")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#C9372C] bg-[#FFECEB] p-4 flex items-start gap-3"
+            >
+              <AlertTriangle className="w-6 h-6 text-[#C9372C] shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <div className="text-base font-bold text-[#AE2E24]">
+                  No Suitable Bay Free at {result.time_label}
+                </div>
+                <p className="text-sm text-[#AE2E24] mt-0.5">{result.reason}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Live per-bay-type saturation gauges at the queried time */}
+          <BayTypeGauges byType={result.by_type} timeLabel={result.time_label} />
+        </div>
+      )}
+
+      {/* Car Park Map */}
+      <CarParkMap
+        layout={site.layout}
+        occupiedBayIds={new Set(result?.occupied_bay_ids || [])}
+        highlightedBayId={result?.found ? result.bay_id : null}
+        drivePath={result?.found ? result.drive_path : []}
+        walkPath={result?.found ? result.walk_path : []}
+        closedRows={closedRows}
+        caption={
+          result
+            ? `${site.name} — Simulated occupancy at ${result.time_label}${closedRows.length ? ` (Row ${closedRows.join(", ")} closed)` : ""}`
+            : `${site.name} — Press "Find a Bay" to highlight the best compatible space & route`
+        }
       />
     </div>
   );
