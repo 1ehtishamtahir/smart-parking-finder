@@ -16,7 +16,7 @@ import type {
   WorkItem,
 } from "./types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -50,7 +50,7 @@ async function request<T>(
   } catch {
     throw new ApiError(
       0,
-      "Unable to reach the ParkTwin backend (port 8000). Confirm the FastAPI server is running."
+      "Unable to reach the ParkTwin backend. Confirm the API service is running and reachable."
     );
   }
 
